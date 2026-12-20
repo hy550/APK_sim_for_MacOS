@@ -1,0 +1,26 @@
+{
+  "name": "azurlane-720p",
+  "description": "Azur Lane low-resource profile: 1280x720 @80dpi 60Hz landscape",
+  "apiLevel": 37,
+  "width": 1280,
+  "height": 720,
+  "densityDpi": 80,
+  "locale": "zh-CN",
+  "night": false,
+  "fontScale": 1.0,
+  "refreshRate": 60,
+  "model": "droidsim Tablet",
+  "characteristics": "tablet",
+  "systemBars": false,
+  "statusBarHeight": 0,
+  "navigationBarHeight": 0,
+  "sensors": {
+    "accelerometer": false,
+    "gyroscope": false,
+    "light": false
+  },
+  "location": {
+    "enabled": false
+  },
+  "camera": "none"
+}

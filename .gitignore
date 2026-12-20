@@ -1,0 +1,27 @@
+# Android packages (never commit game APKs)
+*.apk
+*.xapk
+*.apks
+*.obb
+
+# Locally built native shims (compiled on-machine by build.sh against local apksim pack)
+*.dylib
+*.dylib.tmp
+*.so
+*.o
+gpu_shim/
+
+# Compiled CoreML / ONNX OCR models & Swift helper binaries
+*.mlmodelc/
+*.mlpackage/
+*.onnx
+bin/
+
+# Logs, caches, and macOS metadata
+*.log
+*.sample.txt
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
