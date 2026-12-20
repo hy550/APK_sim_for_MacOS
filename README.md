@@ -115,3 +115,9 @@ Unix domain socket at `~/.apksim/run/<pkg>/fastcap.sock` accepts single-line ASC
 See [integrations/alas/README.md](integrations/alas/README.md) for wiring:
 - Automatic `apksim` launch on due scheduler tasks + 15s Dock minimize + 5 FPS short-idle hysteresis + clean idle quit;
 - Apple Silicon ANE CoreML OCR backend (~0.28 ms/crop).
+
+---
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details.
