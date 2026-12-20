@@ -336,6 +336,32 @@ static void on_fork_child_reset_crash_signals(void) {
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
     sigaction(SIGTRAP, &sa, NULL);
+    sigaction(SIGPIPE, &sa, NULL);
+}
+
+static void ensure_sigpipe_ignored(void) {
+    /*
+     * Google apksim embeds host ART (libart.dylib) which installs a fatal
+     * HandleUnexpectedSignalLinux handler for SIGPIPE during Runtime::Init.
+     * Unlike real Android (where Zygote sets SIGPIPE to SIG_IGN), any write to
+     * a peer-closed socket/pipe in a host thread (e.g. control.sock/IPC) without
+     * SO_NOSIGPIPE aborts the entire apksim_engine process with Fatal signal 13.
+     * Overriding SIGPIPE to SIG_IGN after ART init restores standard POSIX EPIPE
+     * semantics across all host threads.
+     */
+    struct sigaction cur;
+    if (sigaction(SIGPIPE, NULL, &cur) == 0 &&
+        (cur.sa_flags & SA_SIGINFO) == 0 &&
+        cur.sa_handler == SIG_IGN) {
+        return;
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = SIG_IGN;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGPIPE, &sa, NULL) == 0) {
+        fprintf(stderr, "[apksim-opt] SIGPIPE set to SIG_IGN (preventing fatal ART SIGPIPE abort)\n");
+    }
 }
 
 __attribute__((constructor))
@@ -933,6 +959,7 @@ static void *fastcap_server_main(void *arg) {
         return NULL;
     }
     atexit(fastcap_cleanup_atexit);
+    ensure_sigpipe_ignored();
     fprintf(stderr, "[apksim-opt] zero-copy IOSurface fastcap server listening on %s\n", g_fastcap_sock_path);
 
     for (;;) {
@@ -1441,6 +1468,7 @@ void apksim_sdl2_publish_direct_iosurface(int slot, uint32_t gen) {
 __attribute__((visibility("default")))
 void *SDL_CreateWindow(const char *title, int x, int y, int w, int h, uint32_t flags) {
     init_sdl();
+    ensure_sigpipe_ignored();
     void *win = real_create_win ? real_create_win(title, x, y, w, h, flags) : NULL;
     if (win) {
         atomic_store_explicit(&g_window, win, memory_order_relaxed);
@@ -1460,6 +1488,7 @@ void SDL_DestroyWindow(void *window) {
 __attribute__((visibility("default")))
 void *SDL_CreateRenderer(void *window, int index, uint32_t flags) {
     init_sdl();
+    ensure_sigpipe_ignored();
     if (window) atomic_store_explicit(&g_window, window, memory_order_relaxed);
 
     if (iosurface_enabled() && window && real_get_ver && real_get_wminfo) {

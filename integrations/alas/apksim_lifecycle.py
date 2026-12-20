@@ -26,6 +26,7 @@ DEFAULT_LAUNCH_SCRIPT = os.path.expanduser('~/apksim-azurlane-macos/launch_azurl
 DEFAULT_PACKAGE = 'com.tencent.tmgp.bilibili.blhx'
 DEFAULT_MINIMIZE_DELAY = 15.0
 DEFAULT_ADB_PORT = 5555
+DEFAULT_START_RETRIES = 1
 LOCAL_HOSTS = {'127.0.0.1', 'localhost'}
 
 _lifecycle_lock = threading.RLock()
@@ -301,14 +302,29 @@ def _clean_launch_env(port: int) -> dict:
     return env
 
 
-def _spawn_apksim(script_path: str, package: str, port: int) -> subprocess.Popen:
+def _resolve_launch_log_path(package: str) -> Path:
     log_dir = Path('./log')
     if log_dir.is_dir():
-        log_path = log_dir / 'apksim_launch.log'
-    else:
-        run_dir = Path(os.path.expanduser(f'~/.apksim/run/{package}'))
-        run_dir.mkdir(parents=True, exist_ok=True)
-        log_path = run_dir / 'launch.log'
+        return log_dir / 'apksim_launch.log'
+    run_dir = Path(os.path.expanduser(f'~/.apksim/run/{package}'))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir / 'launch.log'
+
+
+def _preserve_crashed_launch_log(package: str) -> Optional[Path]:
+    log_path = _resolve_launch_log_path(package)
+    if not log_path.is_file():
+        return None
+    backup = log_path.with_name(f'{log_path.stem}.crash{log_path.suffix}')
+    try:
+        shutil.copy2(log_path, backup)
+        return backup
+    except OSError:
+        return None
+
+
+def _spawn_apksim(script_path: str, package: str, port: int) -> subprocess.Popen:
+    log_path = _resolve_launch_log_path(package)
     env = _clean_launch_env(port)
     with open(log_path, 'wb') as log_fp:
         proc = subprocess.Popen(
@@ -362,45 +378,66 @@ def _ensure_apksim_running(
     boot_timeout: float = 90,
     stop_event=None,
     launch_script: Optional[str] = None,
+    max_retries: int = DEFAULT_START_RETRIES,
 ) -> Tuple[bool, bool]:
     global _minimized_pid, _last_minimize_error
     pkg = resolve_package(package)
     port = _parse_local_port(serial) or _default_adb_port()
     script_path = resolve_launch_script(launch_script)
-    deadline = time.monotonic() + boot_timeout
+    retries = max(0, int(max_retries))
     started = False
-    launcher_proc = None
 
     try:
-        _check_cancel(stop_event)
-        if not apksim_running(pkg):
-            if not os.path.isfile(script_path):
-                logger.warning(f'[apksim] Launch script not found: {script_path}')
-                return False, False
-            _check_cancel(stop_event)
-            if not _find_launch_procs(script_path):
-                _cleanup_orphan_state(port, script_path)
-            logger.info(f'[apksim] Starting apksim via {script_path} (serial={serial}, pkg={pkg})')
-            launcher_proc = _spawn_apksim(script_path, pkg, port)
-            started = True
-            _minimized_pid = None
-            _last_minimize_error = None
-        else:
-            logger.info(f'[apksim] Reusing running apksim instance ({pkg})')
-
-        start_mono = time.monotonic()
+        attempt = 0
         while True:
-            if _ready(adb_binary, serial, pkg, deadline, stop_event):
-                elapsed = time.monotonic() - start_mono
-                logger.info(f'[apksim] Ready in {elapsed:.1f}s (serial={serial}, started={started})')
-                return True, started
-            if launcher_proc is not None and launcher_proc.poll() is not None and not apksim_running(pkg):
-                logger.warning(f'[apksim] Launch script exited prematurely with code {launcher_proc.returncode}')
+            _check_cancel(stop_event)
+            deadline = time.monotonic() + boot_timeout
+            launcher_proc = None
+
+            if not apksim_running(pkg):
+                if not os.path.isfile(script_path):
+                    logger.warning(f'[apksim] Launch script not found: {script_path}')
+                    return False, False
+                _check_cancel(stop_event)
+                if not _find_launch_procs(script_path):
+                    _cleanup_orphan_state(port, script_path)
+                logger.info(f'[apksim] Starting apksim via {script_path} (serial={serial}, pkg={pkg})')
+                launcher_proc = _spawn_apksim(script_path, pkg, port)
+                started = True
+                _minimized_pid = None
+                _last_minimize_error = None
+            else:
+                logger.info(f'[apksim] Reusing running apksim instance ({pkg})')
+
+            start_mono = time.monotonic()
+            should_retry = False
+            while True:
+                if _ready(adb_binary, serial, pkg, deadline, stop_event):
+                    elapsed = time.monotonic() - start_mono
+                    logger.info(f'[apksim] Ready in {elapsed:.1f}s (serial={serial}, started={started})')
+                    return True, started
+                if launcher_proc is not None and launcher_proc.poll() is not None and not apksim_running(pkg):
+                    logger.warning(f'[apksim] Launch script exited prematurely with code {launcher_proc.returncode}')
+                    if attempt < retries:
+                        backup = _preserve_crashed_launch_log(pkg)
+                        if backup is not None:
+                            logger.info(f'[apksim] Preserved crashed launch log to {backup}')
+                        attempt += 1
+                        logger.warning(
+                            f'[apksim] Retrying launch (attempt {attempt + 1}/{retries + 1}) after cleanup'
+                        )
+                        _cleanup_orphan_state(port, script_path)
+                        _sleep(2.0, stop_event)
+                        should_retry = True
+                        break
+                    return False, started
+                if time.monotonic() >= deadline:
+                    logger.warning(f'[apksim] Timed out waiting for readiness after {boot_timeout}s')
+                    return False, started
+                _sleep(min(1.0, max(0.1, deadline - time.monotonic())), stop_event)
+
+            if not should_retry:
                 return False, started
-            if time.monotonic() >= deadline:
-                logger.warning(f'[apksim] Timed out waiting for readiness after {boot_timeout}s')
-                return False, started
-            _sleep(min(1.0, max(0.1, deadline - time.monotonic())), stop_event)
     except StartCancelled:
         logger.info('[apksim] Startup cancelled by stop request')
         return False, False
@@ -416,11 +453,13 @@ def ensure_apksim_running(
     boot_timeout: float = 90,
     stop_event=None,
     launch_script: Optional[str] = None,
+    max_retries: int = DEFAULT_START_RETRIES,
 ) -> Tuple[bool, bool]:
     with _lifecycle_lock:
         return _ensure_apksim_running(
             adb_binary, serial, package,
-            boot_timeout=boot_timeout, stop_event=stop_event, launch_script=launch_script,
+            boot_timeout=boot_timeout, stop_event=stop_event,
+            launch_script=launch_script, max_retries=max_retries,
         )
 
 
